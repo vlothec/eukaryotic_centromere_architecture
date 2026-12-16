@@ -6,6 +6,7 @@ filtered TRASH repeat tables, keep sequences >= 50 bp made of A/C/G/T/N, and dra
 random 10% (at most 1,000) per species (seed 42)."""
 import tarfile, csv, re, random, collections, io, math, sys
 random.seed(42)
+csv.field_size_limit(10**9)   # some TRASH repeat rows exceed the default csv field limit
 TAR="/home/jg2070/Desktop/dtol_review_August/November2026_finalsubmission_files/filtered_repeats_csvs_021126.tar.gz"
 MET="/home/jg2070/Desktop/dtol_review_August/November2026_finalsubmission_files/cen_satellite_families_Nov_2026.csv"
 OUT="/home/jg2070/Desktop/dtol_review_August/November2026_finalsubmission_files/sampled_repeats_nov2026.fasta"
