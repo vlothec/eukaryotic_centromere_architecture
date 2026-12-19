@@ -6,9 +6,13 @@
 # 4. HOR scores averaged within arrays
 ## 5. Strand switching statistics
 
+
 array_pairs_to_sample_for_similarity <- 1500
 repeats_to_sample_per_array <- 10
 bin_size_simple_plot <- 50000
+max_length_ratio <- 2      
+max_redraws <- 1000       
+set.seed(20261211)         
 
 
 library(GenomicRanges)
@@ -486,6 +490,7 @@ for(i in seq_along(species_to_analyse)) {
   arrays <- arrays[order(arrays$start, decreasing = FALSE),]
   arrays <- arrays[order(arrays$chromosome, decreasing = FALSE),]
   arrays$spacing <- c(arrays$start[2:nrow(arrays)] - arrays$end[1 : (nrow(arrays) - 1)], 0)
+  arrays$spacing[c(arrays$chromosome[-1] != arrays$chromosome[-nrow(arrays)], TRUE)] <- 0
   arrays$spacing[arrays$spacing < min_distances[1]] <- 0
   # arrays$spacing <- log10(arrays$spacing)
   # arrays$width <- log10(arrays$width)
@@ -522,6 +527,40 @@ if(F) { # calculate to change order of plots
 
 # ... and similarity within vs between arrays
 
+similarity_family <- function(rep_df, n) {
+  ids    <- rep_df$holo_array_ID
+  by_arr <- split(seq_len(nrow(rep_df)), ids)
+  seqs   <- rep_df$sequence
+  w      <- rep_df$width
+  draw   <- function(id) { idx <- by_arr[[as.character(id)]]; idx[sample(length(idx), repeats_to_sample_per_array, replace = TRUE)] }
+  # similarity over the kept pairs
+  score  <- function(d, la, lb, keep0) {
+    ratio <- outer(la, lb, pmax) / outer(la, lb, pmin)
+    keep  <- keep0 & ratio <= max_length_ratio
+    if (!any(keep)) return(NULL)
+    pair_len <- outer(la, lb, "+") / 2
+    c(sim = 100 - 100 * mean(d[keep]) / mean(pair_len[keep]), excluded = 1 - sum(keep) / sum(keep0))
+  }
+  sample_until <- function(one) {                  # call one() until it returns a score, counting redraws
+    for (k in 0:max_redraws) { x <- one(); if (!is.null(x)) return(c(x, redraws = k)) }
+    c(sim = NA, excluded = NA, redraws = max_redraws)
+  }
+  intra <- t(vapply(seq_len(n), function(j) sample_until(function() {
+    pick <- draw(sample(ids, 1))
+    keep0 <- upper.tri(diag(repeats_to_sample_per_array)) & outer(pick, pick, "!=")   # distinct repeats only
+    if (!any(keep0)) return(NULL)
+    score(adist(seqs[pick]), w[pick], w[pick], keep0)
+  }), numeric(3)))
+  inter <- t(vapply(seq_len(n), function(j) sample_until(function() {
+    ab <- sample(ids, 2, replace = TRUE)
+    if (ab[1] == ab[2]) return(NULL)               # must be two different arrays
+    pa <- draw(ab[1]); pb <- draw(ab[2])
+    score(adist(seqs[pa], seqs[pb]), w[pa], w[pb], matrix(TRUE, repeats_to_sample_per_array, repeats_to_sample_per_array))
+  }), numeric(3)))
+  data.frame(intra = intra[, "sim"], inter = inter[, "sim"])
+}
+
+
 interarray_similarity <- list()
 intraarray_similarity <- list()
 
@@ -536,73 +575,14 @@ for(i in seq_along(species_to_analyse)) {
   chr_sizes <- chr_sizes[,-1]
   chr_sizes <- unique(chr_sizes)
   
-  intraarray_similarity_species <- NULL
-  interarray_similarity_species <- NULL
- 
-  for(z in 1 : length(repeats_to_analyse[[i]])) {
-    arrays = read.csv(paste0("/home/pwlodzimierz/ToL/upload_files/33_holocentric_arrays/", species_to_analyse[i], "_", repeats_to_analyse[[i]][z], "_holocentric_arrays.csv"))
-    repeats <- read.csv(paste0("/home/pwlodzimierz/ToL/upload_files/33_repeats_holocentric_arrays/", species_to_analyse[i], "_", repeats_to_analyse[[i]][z], "_holocentric_repeats.csv"))
-    
-    arrays$width <- arrays$end - arrays$start + 1
-    arrays <- arrays[order(arrays$start, decreasing = FALSE),]
-    arrays <- arrays[order(arrays$chromosome, decreasing = FALSE),]
-    
-    
-    
-    ### similarity within and between arrays ###
-    print("### similarity within arrays ###")
-    
-    sample_arrays <- sample(repeats$holo_array_ID, size = array_pairs_to_sample_for_similarity, replace = TRUE)
-    
-    
-    similarity_score = rep(0, array_pairs_to_sample_for_similarity)
-    
-    for(j in 1 : array_pairs_to_sample_for_similarity) {
-      # cat("array", i, j, "/", array_pairs_to_sample_for_similarity, "\n")
-      repeats_A <- repeats[repeats$holo_array_ID == sample_arrays[j], ]
-      repeats_A_sample <- repeats_A[sample(1 : nrow(repeats_A), replace = TRUE, size = repeats_to_sample_per_array),]
-      dist_matrix <- adist(repeats_A_sample$sequence)
-      similarity_score[j] <- 100-100 * mean(dist_matrix[upper.tri(dist_matrix)]) /
-        mean(repeats_A_sample$width)
-    }
-    
-    intraarray_similarity_species <- c(intraarray_similarity_species, similarity_score)
-    
-    
-    print("### similarity between arrays ###")
-    
-    sample_arrays_A <- sample(repeats$holo_array_ID, size = array_pairs_to_sample_for_similarity, replace = TRUE)
-    sample_arrays_B <- sample(repeats$holo_array_ID, size = array_pairs_to_sample_for_similarity, replace = TRUE)
-    
-    # resample only the entries that collided with sample_arrays_A
-    mismatch <- sample_arrays_B == sample_arrays_A
-    while (any(mismatch)) {
-      sample_arrays_B[mismatch] <- sample(repeats$holo_array_ID, 
-                                          size = sum(mismatch), 
-                                          replace = TRUE)
-      mismatch <- sample_arrays_B == sample_arrays_A
-    }
-    
-    similarity_score = rep(0, array_pairs_to_sample_for_similarity)
-    
-    
-    for(j in 1 : array_pairs_to_sample_for_similarity) {
-      # cat("chr", i, j, "/", array_pairs_to_sample_for_similarity, "\n")
-      repeats_A <- repeats[repeats$holo_array_ID == sample_arrays_A[j], ]
-      repeats_A_sample <- repeats_A[sample(1 : nrow(repeats_A), replace = TRUE, size = repeats_to_sample_per_array),]
-      repeats_B <- repeats[repeats$holo_array_ID == sample_arrays_B[j], ]
-      repeats_B_sample <- repeats_B[sample(1 : nrow(repeats_B), replace = TRUE, size = repeats_to_sample_per_array),]
-      similarity_score[j] <- 100-100*mean(adist(repeats_A_sample$sequence, repeats_B_sample$sequence)) /
-        mean(c(repeats_A_sample$width, repeats_B_sample$width))
-    }
-    
-    interarray_similarity_species <- c(interarray_similarity_species, similarity_score)
-    
-    mean(interarray_similarity_species)
-    mean(intraarray_similarity_species)
-  }
-  interarray_similarity[[species_to_analyse[i]]] <- sample(interarray_similarity_species, array_pairs_to_sample_for_similarity, replace = F)
-  intraarray_similarity[[species_to_analyse[i]]] <- sample(intraarray_similarity_species, array_pairs_to_sample_for_similarity, replace = F)
+  # similarity per repeat family, pooled and subsampled per species
+  fam <- do.call(rbind, lapply(repeats_to_analyse[[i]], function(r) {
+    rep_df <- read.csv(paste0("/home/pwlodzimierz/ToL/upload_files/33_repeats_holocentric_arrays/", species_to_analyse[i], "_", r, "_holocentric_repeats.csv"),
+                       colClasses = c(sequence = "character"))[, c("holo_array_ID", "sequence", "width")]
+    similarity_family(rep_df, array_pairs_to_sample_for_similarity)
+  }))
+  intraarray_similarity[[species_to_analyse[i]]] <- fam$intra[sample(nrow(fam), array_pairs_to_sample_for_similarity, replace = F)]
+  interarray_similarity[[species_to_analyse[i]]] <- fam$inter[sample(nrow(fam), array_pairs_to_sample_for_similarity, replace = F)]
   
   
   
@@ -740,42 +720,51 @@ ggsave("interarray_similarity.pdf", p_interarray_similarity, width = 10, height 
 
 
 # check whether different
+# Two-sided Wilcoxon rank-sum test, normal approximation with tie and continuity correction
+# Benjamini-Hochberg adjustment across species
+wilcox_log10 <- function(x, y) {
+  x <- x[!is.na(x)]; y <- y[!is.na(y)]
+  n1 <- length(x); n2 <- length(y)
+  r  <- rank(c(x, y))
+  W  <- sum(r[seq_len(n1)]) - n1 * (n1 + 1) / 2
+  nt <- table(r)
+  sigma <- sqrt((n1 * n2 / 12) * ((n1 + n2 + 1) - sum(nt^3 - nt) / ((n1 + n2) * (n1 + n2 - 1))))
+  z  <- W - n1 * n2 / 2
+  z  <- (z - sign(z) * 0.5) / sigma
+  log10p <- min(0, (log(2) + pnorm(-abs(z), log.p = TRUE)) / log(10))
+  chk <- suppressWarnings(wilcox.test(x, y, exact = FALSE)$p.value)
+  if (chk > 1e-250) stopifnot(abs(log10(chk) - log10p) < 1e-6)   # agrees with R where R can represent P
+  data.frame(n_intra = n1, n_inter = n2, W = W, z = z, log10_p = log10p,
+             rank_biserial = 2 * W / (n1 * n2) - 1)
+}
+bh_log10 <- function(lp) {
+  m <- length(lp); o <- order(lp, decreasing = TRUE)
+  adj <- pmin(0, cummin(lp[o] + log10(m / (m:1))))
+  adj[order(o)]
+}
+fmt_p <- function(lp) {
+  e <- floor(lp); mant <- 10^(lp - e)
+  ifelse(lp > -3, formatC(10^lp, digits = 3, format = "fg"), sprintf("%.2f x 10^%d", mant, e))
+}
+stars <- function(lp) ifelse(lp < -3, "***", ifelse(lp < -2, "**", ifelse(lp < log10(0.05), "*", "n.s.")))
 
 species_list <- intersect(names(intraarray_similarity), names(interarray_similarity))
 
 sim_test_results <- do.call(rbind, lapply(species_list, function(sp) {
   intra <- intraarray_similarity[[sp]]
   inter <- interarray_similarity[[sp]]
-  
-  if (length(intra) < 2 || length(inter) < 2) {
-    return(data.frame(
-      species = sp,
-      n_intra = length(intra),
-      n_inter = length(inter),
-      median_intra = if (length(intra)) median(intra, na.rm = TRUE) else NA,
-      median_inter = if (length(inter)) median(inter, na.rm = TRUE) else NA,
-      p_value = NA,
-      stringsAsFactors = FALSE
-    ))
-  }
-  
-  test <- wilcox.test(intra, inter, exact = FALSE)
-  
-  data.frame(
-    species = sp,
-    n_intra = length(intra),
-    n_inter = length(inter),
-    median_intra = median(intra, na.rm = TRUE),
-    median_inter = median(inter, na.rm = TRUE),
-    p_value = test$p.value,
-    stringsAsFactors = FALSE
-  )
+  cbind(data.frame(species = sp,
+                   median_intra = median(intra, na.rm = TRUE),
+                   median_inter = median(inter, na.rm = TRUE),
+                   stringsAsFactors = FALSE),
+        wilcox_log10(intra, inter))
 }))
 
 # correct for multiple testing across species
-sim_test_results$p_adj <- p.adjust(sim_test_results$p_value, method = "BH")
-sim_test_results$significant <- sim_test_results$p_adj < 0.05
-sim_test_results <- sim_test_results[order(sim_test_results$p_adj), ]
+sim_test_results$log10_p_BH <- bh_log10(sim_test_results$log10_p)
+sim_test_results$p_BH       <- fmt_p(sim_test_results$log10_p_BH)
+sim_test_results$stars_BH   <- stars(sim_test_results$log10_p_BH)
+sim_test_results <- sim_test_results[order(sim_test_results$log10_p_BH), ]
 
 print(sim_test_results)
 
@@ -889,6 +878,8 @@ for(i in seq_along(species_to_analyse)) {
   arrays <- arrays[order(arrays$start, decreasing = FALSE),]
   arrays <- arrays[order(arrays$chromosome, decreasing = FALSE),]
   arrays$spacing <- c(arrays$start[2:nrow(arrays)] - arrays$end[1 : (nrow(arrays) - 1)], 0)
+  # no distance from the last array of a chromosome to the first array of the next one
+  arrays$spacing[c(arrays$chromosome[-1] != arrays$chromosome[-nrow(arrays)], TRUE)] <- 0
   arrays$spacing[arrays$spacing < min_distances[1]] <- 0
   arrays$spacing[arrays$spacing == 0] <- NA
   
